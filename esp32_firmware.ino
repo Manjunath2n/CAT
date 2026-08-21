@@ -2,8 +2,12 @@
 #include <WiFiUdp.h>
 #include <ESP32Servo.h>
 
-const char* WIFI_SSID     = "YOUR_HOTSPOT_SSID";
-const char* WIFI_PASSWORD = "YOUR_HOTSPOT_PASSWORD";
+// The ESP32 creates its own WiFi network (Access Point mode) instead of
+// joining one - the laptop connects directly to this SSID. This gives a
+// fixed, always-known IP (192.168.4.1) instead of depending on whatever
+// dynamic IP a phone hotspot or router hands out.
+const char* AP_SSID     = "CAT_ROBOT";
+const char* AP_PASSWORD = "cat12345";   // WPA2 requires 8+ chars
 const unsigned int UDP_PORT = 4210;
 
 const int PIN_LEFT_IN1 = 27, PIN_LEFT_IN2 = 26, PIN_LEFT_EN = 25;
@@ -21,7 +25,8 @@ Servo servoX, servoY, servoZ;
 unsigned long lastPacketMillis = 0;
 char incomingPacket[64];
 
-void connectWiFi();
+void startAccessPoint();
+void sendAck();
 bool parsePacket(const char* buf, int len, int &m, int &d, int &xxx, int &yyy);
 void applyCrawl(int directionForward, int leftPwm, int rightPwm);
 void applyClaw(int grab, int xAngle, int yAngle);
@@ -46,7 +51,7 @@ void setup() {
   servoY.write(SERVO_Y_NEUTRAL);
   servoZ.write(SERVO_Z_OPEN);
 
-  connectWiFi();
+  startAccessPoint();
   udp.begin(UDP_PORT);
   Serial.printf("UDP listening on port %u\n", UDP_PORT);
   lastPacketMillis = millis();
@@ -63,6 +68,7 @@ void loop() {
         lastPacketMillis = millis();
         if (m == 0) applyCrawl(d, xxx, yyy);
         else if (m == 1) applyClaw(d, xxx, yyy);
+        sendAck();
       } else {
         Serial.print("[proto] malformed: "); Serial.println(incomingPacket);
       }
@@ -71,23 +77,25 @@ void loop() {
   failSafeTick();
 }
 
-void connectWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print("Connecting to WiFi");
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(400);
-    Serial.print(".");
-    if (millis() - start > 20000) {
-      WiFi.disconnect();
-      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-      start = millis();
-    }
-  }
-  Serial.println();
-  Serial.print("Connected. IP: ");
-  Serial.println(WiFi.localIP());
+void startAccessPoint() {
+  WiFi.mode(WIFI_AP);
+  IPAddress local_ip(192, 168, 4, 1);
+  IPAddress gateway(192, 168, 4, 1);
+  IPAddress subnet(255, 255, 255, 0);
+  WiFi.softAPConfig(local_ip, gateway, subnet);
+  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  Serial.print("Access point started. Connect laptop WiFi to \"");
+  Serial.print(AP_SSID);
+  Serial.print("\". Robot IP: ");
+  Serial.println(WiFi.softAPIP());
+}
+
+// Tiny reply so the laptop can tell a real, working link from just having
+// pressed "connect" - content doesn't matter, only that it arrives.
+void sendAck() {
+  udp.beginPacket(udp.remoteIP(), udp.remotePort());
+  udp.write((const uint8_t*)"OK", 2);
+  udp.endPacket();
 }
 
 bool parsePacket(const char* buf, int len, int &m, int &d, int &xxx, int &yyy) {

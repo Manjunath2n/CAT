@@ -1,8 +1,13 @@
 PROJECT_NAME = "CAT"
-ROBOT_IP = "172.18.4.141"
+
+# The ESP32 now runs as its own WiFi Access Point (see esp32_firmware.ino),
+# so this IP is fixed and known in advance - no more dynamic-IP guessing.
+# Connect your laptop's WiFi to the "CAT_ROBOT" network, then run this.
+ROBOT_IP = "192.168.4.1"
 ROBOT_PORT = 4210
 COMMAND_RATE_HZ = 20
-NETWORK_TIMEOUT_S = 0.5
+NETWORK_TIMEOUT_S = 0.5         # socket receive poll timeout
+LINK_TIMEOUT_S = 1.0            # no ack from the robot for this long -> "offline"
 PACKET_LENGTH = 8              
 CAMERA_ID = 0
 CAMERA_WIDTH = 960
@@ -27,7 +32,7 @@ BOX_TOP = 0.15
 BOX_BOTTOM = 0.85
 
 
-SPEED_LEVELS = [-100, 0, 100, 200, 255]
+SPEED_LEVELS = [-100, 0, 50, 200, 255]
 SPEED_LABELS = ["R", "N", "L1", "L2", "L3"]
 SPEED_DEFAULT_INDEX = 1                          
 NEUTRAL_INDEX = SPEED_LEVELS.index(0)
@@ -97,6 +102,7 @@ COLOR_BOX_CENTERLINE = (140, 110, 60)
 COLOR_TEXT = (235, 235, 235)
 COLOR_TEXT_DIM = (170, 170, 170)
 COLOR_CONNECTED = (110, 220, 110)
+COLOR_CONNECTING = (50, 165, 235)
 COLOR_DISCONNECTED = (90, 90, 240)
 COLOR_PANEL = (35, 30, 25)
 PANEL_ALPHA = 0.55

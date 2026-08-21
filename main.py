@@ -15,7 +15,8 @@ class SharedState:
     def __init__(self):
         self._lock = threading.Lock()
 
-        self.connected = False
+        self.connect_intent = False
+        self.last_ack_time = 0.0
         self.mode = "crawl"
         self.hand_visible = False
 
@@ -50,13 +51,17 @@ class SharedState:
             self.mode = mode
             return True
 
-    def get_connected(self):
+    def get_connect_intent(self):
         with self._lock:
-            return self.connected
+            return self.connect_intent
 
-    def set_connected(self, value: bool):
+    def set_connect_intent(self, value: bool):
         with self._lock:
-            self.connected = value
+            self.connect_intent = value
+
+    def mark_link_alive(self):
+        with self._lock:
+            self.last_ack_time = time.time()
 
     def get_base_index(self):
         with self._lock:
@@ -95,8 +100,12 @@ class SharedState:
 
     def snapshot(self):
         with self._lock:
+            link_alive = (time.time() - self.last_ack_time) <= cfg.LINK_TIMEOUT_S
             return {
-                "connected": self.connected, "mode": self.mode, "hand_visible": self.hand_visible,
+                "connect_intent": self.connect_intent,
+                "link_alive": link_alive,
+                "connected": self.connect_intent and link_alive,
+                "mode": self.mode, "hand_visible": self.hand_visible,
                 "base_index": self.base_index, "diff": self.diff,
                 "left_pwm": self.left_pwm, "right_pwm": self.right_pwm,
                 "direction_forward": self.direction_forward, "clutch_active": self.clutch_active,
@@ -106,21 +115,41 @@ class SharedState:
 
 
 class UDPSender(threading.Thread):
-    """Sends the 8-digit MDXXXYYY packet, decoupled from camera FPS."""
+    """Sends the 8-digit MDXXXYYY packet, decoupled from camera FPS. Also
+    runs a receiver thread on the same socket: any reply from the ESP32
+    (it acks every valid packet it parses) marks the link as actually
+    alive, which is what the UI's connected/offline status reflects -
+    not just whether the user asked to connect."""
 
     def __init__(self, state: SharedState):
         super().__init__(daemon=True)
         self.state = state
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.settimeout(cfg.NETWORK_TIMEOUT_S)
         self._stop_event = threading.Event()
+        self._receiver_thread = threading.Thread(target=self._receive_loop, daemon=True)
+
+    def start(self):
+        super().start()
+        self._receiver_thread.start()
 
     def run(self):
         interval = 1.0 / cfg.COMMAND_RATE_HZ
         while not self._stop_event.is_set():
             snap = self.state.snapshot()
-            if snap["connected"]:
+            if snap["connect_intent"]:
                 self._send(self._build_packet(snap))
             time.sleep(interval)
+
+    def _receive_loop(self):
+        while not self._stop_event.is_set():
+            try:
+                self.sock.recvfrom(64)
+                self.state.mark_link_alive()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
 
     @staticmethod
     def _build_packet(snap: dict) -> str:
@@ -245,9 +274,9 @@ class VoiceController:
     def _trigger(self, action: str):
         print(f"[voice] {action}")
         if action == "CONNECT":
-            self.state.set_connected(True)
+            self.state.set_connect_intent(True)
         elif action == "DISCONNECT":
-            self.state.set_connected(False)
+            self.state.set_connect_intent(False)
         elif action == "UPSHIFT":
             self.state.shift_base(+1)
         elif action == "DOWNSHIFT":
@@ -303,10 +332,14 @@ def draw_top_bar(frame, snap, w):
     cv2.putText(frame, title, (w // 2 - title_size[0] // 2, 32), cv2.FONT_HERSHEY_SIMPLEX,
                 cfg.TITLE_FONT_SCALE, cfg.COLOR_TEXT, 2)
 
-    conn_x = w - 100
-    conn_color = cfg.COLOR_CONNECTED if snap["connected"] else cfg.COLOR_DISCONNECTED
+    conn_x = w - 150
+    if snap["connected"]:
+        conn_color, status = cfg.COLOR_CONNECTED, "connected"
+    elif snap["connect_intent"]:
+        conn_color, status = cfg.COLOR_CONNECTING, "connecting..."
+    else:
+        conn_color, status = cfg.COLOR_DISCONNECTED, "offline"
     cv2.circle(frame, (conn_x, 23), 7, conn_color, -1)
-    status = "connected" if snap["connected"] else "offline"
     cv2.putText(frame, status, (conn_x + 14, 29), cv2.FONT_HERSHEY_SIMPLEX,
                 cfg.LABEL_FONT_SCALE, cfg.COLOR_TEXT, 1)
 
@@ -388,7 +421,7 @@ def handle_key(key: int, state: SharedState):
         return
     k = key & 0xFF
     if k == cfg.KEY_TOGGLE_CONNECT:
-        state.set_connected(not state.get_connected())
+        state.set_connect_intent(not state.get_connect_intent())
     elif k == cfg.KEY_TOGGLE_MODE:
         state.request_mode("claw" if state.get_mode() == "crawl" else "crawl")
     elif k == cfg.KEY_UPSHIFT_FALLBACK:
